@@ -1,0 +1,767 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kỷ Nguyên Khám Phá - Bảng Tuần Hoàn</title>
+  
+  <!-- Tailwind CSS cho Giao diện -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- React & ReactDOM -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+  
+  <!-- Babel (Biên dịch JSX trực tiếp trên trình duyệt) -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background-color: #0f172a;
+    }
+  </style>
+</head>
+<body>
+  <!-- Nơi React sẽ hiển thị ứng dụng -->
+  <div id="root"></div>
+
+  <!-- Code Logic của Ứng dụng -->
+  <script type="text/babel" data-type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js';
+    import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js';
+    import { getFirestore, collection, addDoc, onSnapshot, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js';
+
+    const { useState, useEffect, useRef } = React;
+
+    // --- Firebase Init (Fallback sang Local nếu không có config) ---
+    let app, auth, db, appId;
+    try {
+      const firebaseConfig = typeof window.__firebase_config !== 'undefined' ? JSON.parse(window.__firebase_config) : null;
+      if (firebaseConfig) {
+        app = initializeApp(firebaseConfig);
+        auth = getAuth(app);
+        db = getFirestore(app);
+        appId = typeof window.__app_id !== 'undefined' ? window.__app_id : 'default-app-id';
+      }
+    } catch (error) {
+      console.log("Sử dụng chế độ Ngoại tuyến (Local Fallback).");
+    }
+
+    // --- Hệ thống Âm thanh (Web Audio API) ---
+    const audioController = {
+      ctx: null,
+      init() {
+        if (!this.ctx) {
+          const AudioContext = window.AudioContext || window.webkitAudioContext;
+          this.ctx = new AudioContext();
+        }
+        if (this.ctx.state === 'suspended') this.ctx.resume();
+      },
+      play(type) {
+        if (!this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+
+        const now = this.ctx.currentTime;
+        if (type === 'success') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(523.25, now);
+          osc.frequency.setValueAtTime(659.25, now + 0.1);
+          gain.gain.setValueAtTime(0, now);
+          gain.gain.linearRampToValueAtTime(0.1, now + 0.05);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+          osc.start(now);
+          osc.stop(now + 0.5);
+        } else if (type === 'error') {
+          osc.type = 'square';
+          osc.frequency.setValueAtTime(150, now);
+          osc.frequency.exponentialRampToValueAtTime(100, now + 0.2);
+          gain.gain.setValueAtTime(0, now);
+          gain.gain.linearRampToValueAtTime(0.05, now + 0.05);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+          osc.start(now);
+          osc.stop(now + 0.3);
+        } else if (type === 'win') {
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(440, now);
+          osc.frequency.setValueAtTime(554.37, now + 0.15);
+          osc.frequency.setValueAtTime(659.25, now + 0.3);
+          osc.frequency.setValueAtTime(880, now + 0.45);
+          gain.gain.setValueAtTime(0, now);
+          gain.gain.linearRampToValueAtTime(0.1, now + 0.1);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 1.2);
+          osc.start(now);
+          osc.stop(now + 1.2);
+        }
+      }
+    };
+
+    // --- Dữ liệu Game ---
+    const SCIENTISTS = [
+      { id: 'lavoisier', name: 'A. Lavoisier', year: 1789, nat: 'Pháp', role: 'Phân loại nguyên tố thành các nhóm có tính chất giống nhau.' },
+      { id: 'dobereiner', name: 'J.W. Döbereiner', year: 1829, nat: 'Đức', role: 'Đề xuất quy luật bộ ba.' },
+      { id: 'newlands', name: 'J. Newlands', year: 1866, nat: 'Anh', role: 'Đề xuất quy luật bát âm.' },
+      { id: 'mendeleev', name: 'D.I. Mendeleev & J.L. Meyer', year: 1869, nat: 'Nga / Đức', role: 'Quy luật tuần hoàn theo khối lượng nguyên tử. Đóng góp cách mạng: Dự đoán chính xác tính chất các nguyên tố chưa biết.' },
+    ];
+
+    // --- Icons ---
+    const RocketIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"></path><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"></path><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"></path><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"></path></svg>);
+    const ClockIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>);
+    const CheckIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#4ade80" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>);
+    const LockIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>);
+    const UnlockIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4ade80" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 9.9-1"></path></svg>);
+    const StarIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="#fbbf24" stroke="#f59e0b" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>);
+    const TrophyIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#facc15" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"></path><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"></path><path d="M4 22h16"></path><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"></path><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"></path><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"></path></svg>);
+    const MaximizeIcon = () => (<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"></path></svg>);
+
+    // --- Component Bảng Thống kê Giáo viên ---
+    function TeacherDashboard({ data, onClose }) {
+      const formatDate = (timestamp) => {
+        if (!timestamp) return '-';
+        if (timestamp.toDate) return timestamp.toDate().toLocaleString('vi-VN');
+        if (timestamp instanceof Date) return timestamp.toLocaleString('vi-VN');
+        return '-';
+      };
+
+      return (
+        <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500 w-full max-w-5xl mx-auto">
+          <div className="bg-slate-900/90 backdrop-blur-xl border border-cyan-500/50 rounded-3xl p-6 md:p-10 shadow-[0_0_40px_-10px_rgba(6,182,212,0.4)] text-white">
+            <div className="flex justify-between items-center mb-6">
+              <h2 className="text-2xl md:text-3xl font-bold text-cyan-400 drop-shadow-md">Bảng Thống Kê Học Sinh</h2>
+              <button onClick={onClose} className="px-4 py-2 bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white border border-slate-600 rounded-lg font-semibold transition">Đóng</button>
+            </div>
+            <div className="overflow-x-auto rounded-xl shadow border border-cyan-900/50 bg-slate-950/50">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-cyan-900/40 text-cyan-200 border-b border-cyan-800 text-lg">
+                    <th className="p-4 font-semibold whitespace-nowrap">STT</th>
+                    <th className="p-4 font-semibold whitespace-nowrap">Họ và tên</th>
+                    <th className="p-4 font-semibold whitespace-nowrap">Lớp</th>
+                    <th className="p-4 font-semibold whitespace-nowrap">Điểm</th>
+                    <th className="p-4 font-semibold whitespace-nowrap">Thời gian (s)</th>
+                    <th className="p-4 font-semibold whitespace-nowrap">Trạng thái</th>
+                    <th className="p-4 font-semibold whitespace-nowrap">Nộp bài lúc</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.length === 0 ? (
+                    <tr>
+                      <td colSpan="7" className="p-8 text-center text-slate-500 italic text-lg">Chưa có dữ liệu học sinh nào.</td>
+                    </tr>
+                  ) : data.map((row, idx) => (
+                    <tr key={row.id} className="border-b border-slate-800/50 hover:bg-slate-800/80 text-lg transition-colors">
+                      <td className="p-4 text-slate-400 font-medium">{idx + 1}</td>
+                      <td className="p-4 font-bold text-slate-200">{row.name}</td>
+                      <td className="p-4 text-slate-400">{row.cls}</td>
+                      <td className="p-4 font-bold text-cyan-400">{row.score}/100</td>
+                      <td className="p-4 text-slate-400">{row.timeTaken}</td>
+                      <td className="p-4">
+                        {row.status === 'won' ? 
+                          <span className="bg-green-900/50 text-green-400 border border-green-800 px-3 py-1 rounded text-sm font-bold whitespace-nowrap">Hoàn thành</span> : 
+                          <span className="bg-amber-900/50 text-amber-400 border border-amber-800 px-3 py-1 rounded text-sm font-bold whitespace-nowrap">Kết thúc sớm</span>}
+                      </td>
+                      <td className="p-4 text-slate-500 text-base whitespace-nowrap">{formatDate(row.timestamp)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // --- Chặng 1: Cỗ máy thời gian ---
+    function Stage1({ onComplete, onAward }) {
+      const years = [1789, 1829, 1866, 1869];
+      const [scientists, setScientists] = useState([...SCIENTISTS].sort(() => Math.random() - 0.5));
+      const [slots, setSlots] = useState({ 1789: null, 1829: null, 1866: null, 1869: null });
+      const [selectedScientist, setSelectedScientist] = useState(null);
+      const [errorMsg, setErrorMsg] = useState("");
+      const [awarded, setAwarded] = useState(new Set());
+      const [failed, setFailed] = useState(new Set());
+
+      const handleScientistClick = (s) => {
+        setErrorMsg("");
+        if (selectedScientist?.id === s.id) {
+          setSelectedScientist(null);
+        } else {
+          setSelectedScientist(s);
+        }
+      };
+
+      const handleSlotClick = (year) => {
+        setErrorMsg("");
+        if (slots[year]) {
+          const removed = slots[year];
+          setSlots(prev => ({ ...prev, [year]: null }));
+          setScientists(prev => [...prev, removed]);
+          audioController.play('success');
+          return;
+        }
+
+        if (selectedScientist) {
+          setSlots(prev => ({ ...prev, [year]: selectedScientist }));
+          setScientists(prev => prev.filter(s => s.id !== selectedScientist.id));
+          setSelectedScientist(null);
+          audioController.play('success');
+        }
+      };
+
+      const handleCheck = () => {
+        const isFull = Object.values(slots).every(v => v !== null);
+        if (!isFull) {
+          setErrorMsg("Hãy đặt tất cả các nhà khoa học vào mốc thời gian!");
+          audioController.play('error');
+          return;
+        }
+
+        let allCorrect = true;
+        let newPoints = 0;
+        const newAwarded = new Set(awarded);
+        const newFailed = new Set(failed);
+
+        for (const year of years) {
+          if (slots[year].year === year) {
+            if (!newAwarded.has(year) && !newFailed.has(year)) {
+              newAwarded.add(year);
+              newPoints += 12.5;
+            }
+          } else {
+            newFailed.add(year);
+            allCorrect = false;
+          }
+        }
+
+        if (newPoints > 0) {
+          setAwarded(newAwarded);
+          onAward(newPoints);
+        }
+        setFailed(newFailed);
+
+        if (allCorrect) {
+          audioController.play('win');
+          onComplete();
+        } else {
+          setErrorMsg("Lịch sử đang bị xáo trộn! Có nhà khoa học đặt sai mốc thời gian. Hãy thử lại.");
+          audioController.play('error');
+        }
+      };
+
+      return (
+        <div className="animate-in fade-in zoom-in-95 duration-500 w-full max-w-4xl mx-auto">
+          <div className="bg-slate-900/60 backdrop-blur-xl border border-cyan-500/30 rounded-3xl p-6 md:p-10 shadow-[0_0_40px_-10px_rgba(6,182,212,0.3)] text-white">
+            
+            <div className="text-center mb-10 relative">
+              <div className="absolute top-0 right-0 bg-cyan-900/50 border border-cyan-500/50 px-4 py-2 rounded-xl text-cyan-300 font-bold shadow-lg">
+                Điểm chặng: {awarded.size * 12.5}/50
+              </div>
+              <h2 className="text-3xl md:text-4xl font-black bg-clip-text text-transparent bg-gradient-to-r from-cyan-400 to-blue-500 mb-4 tracking-wide drop-shadow-md">
+                CHẶNG 1: CỖ MÁY THỜI GIAN
+              </h2>
+              <p className="text-slate-300 text-lg md:text-xl font-light">Hãy đưa các nhà khoa học về đúng dòng thời gian bằng cách <strong className="text-cyan-300 font-bold">chọn tên</strong> và <strong className="text-cyan-300 font-bold">ghép vào ô mốc lịch sử</strong>.</p>
+            </div>
+
+            <div className="flex flex-wrap justify-center gap-4 mb-10">
+              {scientists.length === 0 && <span className="text-slate-500 italic py-4">Tất cả đã lên cỗ máy thời gian...</span>}
+              {scientists.map(s => (
+                <button 
+                  key={s.id} 
+                  onClick={() => handleScientistClick(s)}
+                  className={`px-5 py-3 rounded-xl border-2 font-bold text-lg transition-all duration-300 shadow-lg
+                    ${selectedScientist?.id === s.id 
+                      ? 'border-cyan-400 bg-cyan-900/50 text-cyan-100 scale-110 shadow-cyan-500/50' 
+                      : 'border-slate-700 bg-slate-800/80 text-slate-300 hover:bg-slate-700 hover:border-slate-500'}
+                  `}
+                >
+                  {s.name}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative">
+              <div className="hidden md:block absolute top-1/2 left-0 w-full h-1 bg-gradient-to-r from-cyan-900 via-cyan-500 to-cyan-900 transform -translate-y-1/2 rounded-full opacity-50"></div>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-6 relative z-10">
+                {years.map(year => (
+                  <div key={year} className="flex flex-col items-center">
+                    <div className="bg-slate-900 border-2 border-cyan-800 rounded-full px-6 py-2 text-cyan-400 font-black text-xl mb-4 shadow-[0_0_15px_rgba(6,182,212,0.4)] z-10 flex items-center gap-2">
+                      <ClockIcon /> {year}
+                    </div>
+                    
+                    <button 
+                      onClick={() => handleSlotClick(year)}
+                      className={`w-full h-24 rounded-2xl border-2 border-dashed flex items-center justify-center p-3 transition-all duration-300
+                        ${slots[year] 
+                          ? 'border-solid border-cyan-500 bg-gradient-to-br from-cyan-900/80 to-blue-900/80 text-white font-bold text-lg shadow-[0_0_20px_rgba(6,182,212,0.2)] scale-105' 
+                          : (selectedScientist ? 'border-cyan-400 bg-cyan-900/20 cursor-pointer animate-pulse hover:bg-cyan-900/40' : 'border-slate-700 bg-slate-800/50 text-slate-500')
+                        }
+                      `}
+                    >
+                      {slots[year] ? slots[year].name : (selectedScientist ? "Nhấp để đặt vào đây" : "Trống")}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {errorMsg && (
+              <div className="mt-8 text-center bg-red-900/40 border border-red-500/50 text-red-200 py-3 px-6 rounded-xl font-medium animate-pulse">
+                {errorMsg}
+              </div>
+            )}
+
+            <div className="mt-12 flex justify-center">
+              <button 
+                onClick={handleCheck}
+                className="group relative inline-flex items-center justify-center px-10 py-4 font-bold text-white bg-gradient-to-r from-blue-600 to-cyan-600 rounded-full overflow-hidden shadow-[0_0_40px_rgba(6,182,212,0.4)] hover:shadow-[0_0_60px_rgba(6,182,212,0.6)] transition-all duration-300 hover:scale-105"
+              >
+                <span className="relative z-10 flex items-center gap-3 text-xl tracking-wide uppercase">Khởi động Cỗ máy <RocketIcon /></span>
+                <div className="absolute inset-0 h-full w-full scale-0 rounded-full transition-all duration-300 ease-out group-hover:scale-100 group-hover:bg-white/20"></div>
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // --- Chặng 2: Giải mã ---
+    function Stage2({ onComplete, onAward }) {
+      const [leftCol] = useState([...SCIENTISTS].sort(() => Math.random() - 0.5));
+      const [rightCol] = useState([...SCIENTISTS].sort(() => Math.random() - 0.5));
+
+      const [selectedLeft, setSelectedLeft] = useState(null);
+      const [selectedRight, setSelectedRight] = useState(null);
+      const [matchedPairs, setMatchedPairs] = useState([]); 
+      const [errorMsg, setErrorMsg] = useState("");
+      const [awarded, setAwarded] = useState(new Set());
+      const [failed, setFailed] = useState(new Set());
+      
+      // Khóa an toàn ngăn chặn đếm trùng lặp khi React re-render
+      const isCheckingRef = useRef(false);
+
+      const handleLeftClick = (id) => {
+        if (matchedPairs.includes(id) || isCheckingRef.current) return;
+        setErrorMsg("");
+        setSelectedLeft(id === selectedLeft ? null : id);
+      };
+
+      const handleRightClick = (id) => {
+        if (matchedPairs.includes(id) || isCheckingRef.current) return;
+        setErrorMsg("");
+        setSelectedRight(id === selectedRight ? null : id);
+      };
+
+      useEffect(() => {
+        if (selectedLeft && selectedRight && !isCheckingRef.current) {
+          isCheckingRef.current = true; // Khóa hệ thống trong lúc đang chạy hiệu ứng
+
+          if (selectedLeft === selectedRight) {
+            audioController.play('success');
+            
+            if (!awarded.has(selectedLeft) && !failed.has(selectedLeft)) {
+              setAwarded(prev => new Set(prev).add(selectedLeft));
+              onAward(12.5);
+            }
+
+            setMatchedPairs(prev => {
+              const newPairs = [...prev, selectedLeft];
+              if (newPairs.length === SCIENTISTS.length) {
+                setTimeout(() => {
+                  audioController.play('win');
+                  onComplete();
+                }, 800);
+              }
+              return newPairs;
+            });
+          } else {
+            audioController.play('error');
+            setErrorMsg("Mã ghép nối không khớp! Hãy nghiên cứu lại các cống hiến.");
+            setFailed(prev => new Set(prev).add(selectedLeft).add(selectedRight));
+          }
+          
+          setTimeout(() => {
+            setSelectedLeft(null);
+            setSelectedRight(null);
+            setErrorMsg("");
+            isCheckingRef.current = false; // Mở khóa lại
+          }, 700);
+        }
+      }, [selectedLeft, selectedRight, onComplete, awarded, failed, onAward]);
+
+      return (
+        <div className="animate-in fade-in slide-in-from-right-10 duration-700 w-full max-w-5xl mx-auto">
+          <div className="bg-slate-900/60 backdrop-blur-xl border border-fuchsia-500/30 rounded-3xl p-6 md:p-10 shadow-[0_0_40px_-10px_rgba(217,70,239,0.3)] text-white">
+            
+            <div className="text-center mb-10 relative">
+              <div className="absolute top-0 right-0 bg-fuchsia-900/50 border border-fuchsia-500/50 px-4 py-2 rounded-xl text-fuchsia-300 font-bold shadow-lg">
+                Điểm chặng: {awarded.size * 12.5}/50
+              </div>
+              <h2 className="text-3xl md:text-4xl font-black bg-clip-text text-transparent bg-gradient-to-r from-fuchsia-400 to-purple-500 mb-4 tracking-wide drop-shadow-md">
+                CHẶNG 2: GIẢI MÃ NHÀ KHOA HỌC
+              </h2>
+              <p className="text-slate-300 text-lg md:text-xl font-light">Hệ thống dữ liệu đang bị phân mảnh. Hãy <strong className="text-fuchsia-300">kết nối</strong> Tên nhà khoa học với Quốc tịch & Cống hiến tương ứng của họ.</p>
+            </div>
+
+            {errorMsg && (
+              <div className="mb-6 text-center text-red-400 font-bold bg-red-900/20 py-2 rounded-lg border border-red-900/50 animate-pulse">
+                {errorMsg}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-8 md:gap-16">
+              <div className="space-y-4">
+                <h3 className="text-xl font-bold text-center text-slate-400 mb-6 tracking-widest uppercase">Hồ sơ Khoa học</h3>
+                {leftCol.map(s => {
+                  const isMatched = matchedPairs.includes(s.id);
+                  const isSelected = selectedLeft === s.id;
+                  return (
+                    <button
+                      key={s.id}
+                      onClick={() => handleLeftClick(s.id)}
+                      disabled={isMatched}
+                      className={`w-full p-4 rounded-xl border-2 text-left font-bold text-lg flex justify-between items-center transition-all duration-300
+                        ${isMatched ? 'bg-green-900/30 border-green-500/50 text-green-300 opacity-60 cursor-not-allowed' : 
+                          isSelected ? 'bg-fuchsia-900/60 border-fuchsia-400 text-white scale-105 shadow-[0_0_20px_rgba(217,70,239,0.4)]' : 
+                          'bg-slate-800 border-slate-700 hover:border-fuchsia-500/50 text-slate-200 hover:bg-slate-700'
+                        }
+                      `}
+                    >
+                      <span>{s.name}</span>
+                      {isMatched ? <CheckIcon /> : (isSelected ? <UnlockIcon /> : <LockIcon />)}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-4">
+                <h3 className="text-xl font-bold text-center text-slate-400 mb-6 tracking-widest uppercase">Dữ liệu Cống hiến</h3>
+                {rightCol.map(s => {
+                  const isMatched = matchedPairs.includes(s.id);
+                  const isSelected = selectedRight === s.id;
+                  return (
+                    <button
+                      key={s.id}
+                      onClick={() => handleRightClick(s.id)}
+                      disabled={isMatched}
+                      className={`w-full p-4 rounded-xl border-2 text-left transition-all duration-300
+                        ${isMatched ? 'bg-green-900/30 border-green-500/50 text-green-300 opacity-60 cursor-not-allowed' : 
+                          isSelected ? 'bg-fuchsia-900/60 border-fuchsia-400 text-white scale-105 shadow-[0_0_20px_rgba(217,70,239,0.4)]' : 
+                          'bg-slate-800 border-slate-700 hover:border-fuchsia-500/50 text-slate-200 hover:bg-slate-700'
+                        }
+                      `}
+                    >
+                      <div className="flex flex-col space-y-2">
+                        <span className="text-sm font-bold text-amber-400 bg-amber-900/30 px-3 py-1 rounded-full w-max border border-amber-700/50">Quốc tịch: {s.nat}</span>
+                        <span className="text-base font-medium leading-relaxed">{s.role}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // --- Main App Component ---
+    function PeriodicHistory() {
+      const [student, setStudent] = useState({ name: '', cls: '' });
+      const [stage, setStage] = useState(0); 
+      const [timeLeft, setTimeLeft] = useState(300); // 5 phút (300s)
+      const [gameState, setGameState] = useState('ready'); 
+      const [score, setScore] = useState(0);
+      const [saveStatus, setSaveStatus] = useState('');
+
+      const [user, setUser] = useState(null);
+      const [leaderboard, setLeaderboard] = useState([]);
+      const [localLeaderboard, setLocalLeaderboard] = useState([]);
+      const [showDashboard, setShowDashboard] = useState(false);
+      const [combinedBoard, setCombinedBoard] = useState([]);
+
+      const toggleFullScreen = () => {
+        if (!document.fullscreenElement) {
+            document.documentElement.requestFullscreen().catch(err => {
+              console.log("Error attempting to enable fullscreen:", err.message);
+            });
+        } else {
+          if (document.exitFullscreen) {
+            document.exitFullscreen();
+          }
+        }
+      };
+
+      useEffect(() => {
+        if (!auth) return;
+        const initAuth = async () => {
+          try {
+            if (typeof window.__initial_auth_token !== 'undefined' && window.__initial_auth_token) {
+              await signInWithCustomToken(auth, window.__initial_auth_token);
+            } else {
+              await signInAnonymously(auth);
+            }
+          } catch (e) { console.error("Auth error", e); }
+        };
+        initAuth();
+        const unsubscribe = onAuthStateChanged(auth, setUser);
+        return () => unsubscribe();
+      }, []);
+
+      useEffect(() => {
+        if (!user || !db) return;
+        const scoresRef = collection(db, 'artifacts', appId, 'public', 'data', 'periodic_scores');
+        const unsubscribe = onSnapshot(scoresRef, (snapshot) => {
+          const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+          data.sort((a, b) => {
+            if (b.score !== a.score) return b.score - a.score;
+            return a.timeTaken - b.timeTaken; 
+          });
+          setLeaderboard(data);
+        }, (err) => console.error("Fetch error", err));
+        return () => unsubscribe();
+      }, [user]);
+
+      // --- Smart Merge cho Bảng Xếp Hạng ---
+      useEffect(() => {
+        const map = new Map();
+        leaderboard.forEach(item => map.set(item.id, item));
+        localLeaderboard.forEach(item => {
+          if (!map.has(item.id)) map.set(item.id, item);
+        });
+        const combined = Array.from(map.values());
+        combined.sort((a, b) => b.score - a.score || a.timeTaken - b.timeTaken);
+        setCombinedBoard(combined);
+      }, [leaderboard, localLeaderboard]);
+
+      useEffect(() => {
+        const saveScore = async () => {
+          if (gameState !== 'won' && gameState !== 'timeout') return;
+          if (saveStatus !== '') return; 
+
+          setSaveStatus('saving');
+
+          const newEntry = {
+            id: Date.now().toString(),
+            name: student.name,
+            cls: student.cls,
+            score: score,
+            timeTaken: 300 - timeLeft,
+            status: gameState,
+            timestamp: new Date()
+          };
+          
+          setLocalLeaderboard(prev => {
+            const next = [...prev, newEntry];
+            next.sort((a, b) => b.score - a.score || a.timeTaken - b.timeTaken);
+            return next;
+          });
+
+          if (db && user) {
+            try {
+              const scoresRef = collection(db, 'artifacts', appId, 'public', 'data', 'periodic_scores');
+              await addDoc(scoresRef, {
+                name: student.name,
+                cls: student.cls,
+                score: score,
+                timeTaken: 300 - timeLeft,
+                status: gameState,
+                timestamp: serverTimestamp()
+              });
+              setSaveStatus('saved');
+            } catch (e) {
+              console.error("Save error", e);
+              setSaveStatus('saved_local');
+            }
+          } else {
+            setSaveStatus('saved_local');
+          }
+        };
+        
+        saveScore();
+      }, [gameState, user, db, score, student, timeLeft, saveStatus]);
+
+      useEffect(() => {
+        let timer;
+        if (gameState === 'playing' && timeLeft > 0) {
+          timer = setInterval(() => {
+            setTimeLeft(prev => {
+              if (prev <= 1) {
+                setGameState('timeout');
+                return 0;
+              }
+              return prev - 1;
+            });
+          }, 1000);
+        }
+        return () => clearInterval(timer);
+      }, [gameState, timeLeft]);
+
+      const bgStyle = {
+        backgroundColor: '#0f172a',
+        backgroundImage: `radial-gradient(ellipse at top, #1e1b4b, transparent), radial-gradient(ellipse at bottom, #020617, transparent)`
+      };
+
+      const handleStart = () => {
+        audioController.init(); 
+        audioController.play('success');
+        setGameState('playing');
+        setStage(1);
+        setTimeLeft(300);
+        setScore(0);
+        setSaveStatus('');
+      };
+
+      const endEarly = () => {
+        setGameState('won'); 
+      };
+
+      const formatTime = (seconds) => {
+        const m = Math.floor(seconds / 60);
+        const s = seconds % 60;
+        return `${m}:${s < 10 ? '0' : ''}${s}`;
+      };
+      
+      const displayLeaderboard = combinedBoard;
+
+      return (
+        <div className="min-h-screen flex flex-col font-sans overflow-hidden relative" style={bgStyle}>
+          
+          <div className="absolute top-10 left-10 w-2 h-2 bg-white rounded-full opacity-50 animate-ping pointer-events-none"></div>
+          <div className="absolute top-1/4 right-20 w-1 h-1 bg-cyan-300 rounded-full opacity-70 animate-pulse pointer-events-none"></div>
+          <div className="absolute bottom-1/4 left-1/3 w-3 h-3 bg-fuchsia-400 rounded-full opacity-40 animate-pulse pointer-events-none" style={{ animationDuration: '3s' }}></div>
+
+          {gameState === 'playing' && (
+            <div className="w-full bg-slate-900/80 backdrop-blur-md border-b border-cyan-500/30 p-4 md:px-8 z-20 flex justify-between items-center shadow-lg text-white">
+              <div className="flex flex-col">
+                <h1 className="text-xl font-bold text-cyan-400 tracking-wider">KỶ NGUYÊN KHÁM PHÁ</h1>
+                <span className="text-sm text-slate-400">{student.name} - {student.cls}</span>
+              </div>
+              <div className="flex items-center gap-4">
+                <div className="flex items-center gap-2 bg-indigo-900/50 px-3 py-1.5 rounded-lg border border-indigo-500/50">
+                   <StarIcon /> <span className="font-bold font-mono text-lg">{score}/100</span>
+                </div>
+                <div className={`flex items-center gap-2 bg-slate-800 px-3 py-1.5 rounded-lg border ${timeLeft <= 30 ? 'text-red-400 border-red-500 animate-pulse' : 'text-slate-300 border-slate-600'}`}>
+                   <ClockIcon /> <span className="font-bold font-mono text-lg">{formatTime(timeLeft)}</span>
+                </div>
+                <button onClick={endEarly} className="hidden md:block px-3 py-1.5 bg-red-900/50 hover:bg-red-800 text-red-200 text-sm font-bold border border-red-700/50 rounded-lg transition">Kết thúc sớm</button>
+                <button onClick={toggleFullScreen} className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg border border-slate-600 transition"><MaximizeIcon /></button>
+              </div>
+            </div>
+          )}
+
+          <div className="flex-1 flex items-center justify-center p-4 md:p-8 z-10 w-full">
+            {showDashboard ? (
+              <TeacherDashboard data={displayLeaderboard} onClose={() => setShowDashboard(false)} />
+            ) : gameState === 'ready' ? (
+              <div className="text-center animate-in zoom-in-90 duration-1000 max-w-2xl bg-slate-900/60 p-8 md:p-12 rounded-3xl border border-indigo-500/30 backdrop-blur-md shadow-[0_0_40px_rgba(79,70,229,0.2)]">
+                <div className="mb-8 flex justify-center">
+                  <div className="w-24 h-24 rounded-full bg-gradient-to-br from-indigo-500 to-cyan-500 p-1 animate-spin" style={{ animationDuration: '10s' }}>
+                    <div className="w-full h-full bg-slate-900 rounded-full flex items-center justify-center border-4 border-slate-900">
+                      <RocketIcon />
+                    </div>
+                  </div>
+                </div>
+                <h1 className="text-4xl md:text-5xl font-black text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 via-indigo-400 to-purple-400 mb-4 drop-shadow-[0_0_15px_rgba(255,255,255,0.2)] uppercase">
+                  Khám phá lịch sử<br/>Bảng tuần hoàn
+                </h1>
+                <p className="text-slate-300 text-lg mb-8 font-light leading-relaxed">
+                  Bạn có 5 phút để hóa thân thành nhà du hành thời gian. Hãy điền thông tin để bắt đầu hệ thống cỗ máy.
+                </p>
+                
+                <div className="max-w-md mx-auto space-y-5 mt-4 mb-10 text-left">
+                  <div>
+                    <label className="block text-sm font-bold text-cyan-300 mb-1 uppercase tracking-wider">Họ và tên Học sinh</label>
+                    <input type="text" value={student.name} onChange={(e) => setStudent({...student, name: e.target.value})} className="w-full p-4 bg-slate-800 text-white border border-cyan-800 rounded-xl focus:ring-2 focus:ring-cyan-500 focus:border-cyan-400 outline-none transition" placeholder="Nhập họ tên đầy đủ..." />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-bold text-cyan-300 mb-1 uppercase tracking-wider">Lớp</label>
+                    <input type="text" value={student.cls} onChange={(e) => setStudent({...student, cls: e.target.value})} className="w-full p-4 bg-slate-800 text-white border border-cyan-800 rounded-xl focus:ring-2 focus:ring-cyan-500 focus:border-cyan-400 outline-none transition" placeholder="Ví dụ: 10A1" />
+                  </div>
+                </div>
+
+                <button 
+                  onClick={handleStart}
+                  disabled={!student.name.trim() || !student.cls.trim()}
+                  className="group relative inline-flex items-center justify-center px-12 py-4 font-bold text-white bg-indigo-600 rounded-full overflow-hidden shadow-[0_0_40px_rgba(79,70,229,0.5)] transition-transform hover:scale-110 disabled:opacity-50 disabled:hover:scale-100 disabled:cursor-not-allowed"
+                >
+                  <span className="relative z-10 text-xl tracking-widest uppercase">Bắt đầu ngay</span>
+                  <div className="absolute inset-0 h-full w-full scale-0 rounded-full transition-all duration-300 ease-out group-hover:scale-100 group-hover:bg-cyan-500/50"></div>
+                </button>
+                
+                <div className="mt-8 flex justify-center">
+                   <button onClick={() => setShowDashboard(true)} className="flex items-center gap-2 text-slate-400 hover:text-cyan-400 transition text-sm font-medium">
+                     <TrophyIcon /> Xem Bảng Xếp Hạng
+                   </button>
+                </div>
+              </div>
+            ) : gameState === 'timeout' ? (
+              <div className="text-center z-10 animate-in fade-in slide-in-from-bottom-8 max-w-2xl bg-slate-900/80 p-10 rounded-3xl border border-red-500/30 shadow-[0_0_50px_rgba(239,68,68,0.2)] backdrop-blur-md">
+                 <div className="text-6xl mb-6">⏱️</div>
+                 <h2 className="text-4xl font-black text-red-400 mb-4 uppercase">Hết giờ mất rồi!</h2>
+                 <p className="text-slate-300 text-lg mb-8">Năng lượng của cỗ máy thời gian đã cạn kiệt. Hãy thử lại để hoàn thành sứ mệnh nhé.</p>
+                 
+                 {saveStatus === 'saving' && <p className="text-cyan-400 font-bold animate-pulse mb-6">⏳ Đang truyền dữ liệu về cơ sở...</p>}
+                 {saveStatus === 'saved' && <p className="text-green-400 font-bold mb-6">✅ Kết quả đã được lưu trữ thành công!</p>}
+                 {saveStatus === 'saved_local' && <p className="text-green-400 font-bold mb-6">✅ Kết quả đã được lưu trong Bảng Xếp Hạng của thiết bị này!</p>}
+                 {saveStatus === 'error' && <p className="text-red-400 font-bold mb-6">❌ Lỗi đường truyền, không thể lưu điểm.</p>}
+
+                 <button onClick={() => { setGameState('ready'); setStage(0); setSaveStatus(''); }} className="px-8 py-3 bg-slate-700 hover:bg-slate-600 text-white rounded-full font-bold transition border border-slate-500 hover:border-slate-300">
+                   Khởi động lại Cỗ máy
+                 </button>
+              </div>
+            ) : gameState === 'won' ? (
+              <div className="text-center z-10 animate-in zoom-in duration-700 max-w-2xl bg-slate-900/80 p-10 rounded-3xl border border-amber-500/30 shadow-[0_0_50px_rgba(245,158,11,0.2)] backdrop-blur-md">
+                <div className="flex justify-center mb-6 animate-bounce" style={{ animationDuration: '2s' }}>
+                  <StarIcon />
+                </div>
+                <h1 className="text-3xl md:text-4xl font-black text-amber-400 mb-2 uppercase tracking-wider drop-shadow-md">
+                  Sứ mệnh hoàn thành!
+                </h1>
+                <p className="text-slate-200 text-lg mb-6">Chúc mừng <strong className="text-cyan-300">{student.name}</strong> đã giải mã thành công bí ẩn của Bảng tuần hoàn.</p>
+                
+                <div className="bg-slate-950/80 rounded-2xl p-6 inline-block mb-6 border border-amber-900/50 text-left space-y-4 shadow-inner min-w-[280px]">
+                   <div className="flex justify-between items-center text-lg border-b border-slate-800 pb-2 text-slate-300">
+                     <span>⏱️ Thời gian:</span> <span className="font-bold text-xl text-white">{formatTime(timeLeft)}</span>
+                   </div>
+                   <div className="flex justify-between items-center text-lg pt-2 text-slate-300">
+                     <span>⭐ Tổng điểm:</span> <span className="font-extrabold text-2xl text-amber-400">{score}/100</span>
+                   </div>
+                </div>
+
+                <div className="mb-8">
+                  {saveStatus === 'saving' && <p className="text-cyan-400 font-bold animate-pulse text-sm">⏳ Đang truyền dữ liệu về cơ sở...</p>}
+                  {saveStatus === 'saved' && <p className="text-green-400 font-bold text-sm">✅ Thành tích của bạn đã được ghi nhận trên hệ thống!</p>}
+                  {saveStatus === 'saved_local' && <p className="text-green-400 font-bold text-sm">✅ Kết quả đã được lưu trong Bảng Xếp Hạng của thiết bị này!</p>}
+                  {saveStatus === 'error' && <p className="text-red-400 font-bold text-sm">❌ Lỗi đường truyền, không thể lưu điểm.</p>}
+                </div>
+
+                <button 
+                  onClick={() => { setGameState('ready'); setStage(0); setSaveStatus(''); }}
+                  className="px-8 py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-full font-bold transition shadow-lg shadow-indigo-900/50"
+                >
+                  Trở về Màn hình chính
+                </button>
+              </div>
+            ) : (
+              <div className="w-full flex justify-center">
+                <div className={stage === 1 ? 'block w-full' : 'hidden'}><Stage1 onComplete={() => setStage(2)} onAward={(pts) => setScore(s => s + pts)} /></div>
+                <div className={stage === 2 ? 'block w-full' : 'hidden'}><Stage2 onComplete={() => setGameState('won')} onAward={(pts) => setScore(s => s + pts)} /></div>
+              </div>
+            )}
+          </div>
+
+        </div>
+      );
+    }
+
+    // Hiển thị Ứng dụng
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<PeriodicHistory />);
+  </script>
+</body>
+</html>
